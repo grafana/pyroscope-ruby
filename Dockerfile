@@ -3,9 +3,10 @@ FROM quay.io/pypa/manylinux2014_${PLATFORM} AS manylinux
 RUN manylinux-install-clang -v v22.1.8.1
 
 FROM debian:trixie-slim AS openssl
-ARG OPENSSL_VERSION=3.5.9
-# Update together with OPENSSL_VERSION; SHA-256 from the upstream release asset.
-ARG OPENSSL_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+# Renovate updates both ARGs together and expects them on adjacent lines.
+# OPENSSL_TAG is the full upstream release tag, OPENSSL_SHA256 the hash of its .tar.gz asset.
+ARG OPENSSL_TAG=openssl-3.5.10
+ARG OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends perl make curl ca-certificates \
@@ -20,11 +21,11 @@ ENV SOURCE_DATE_EPOCH=0
 RUN --mount=type=bind,from=manylinux,source=/opt/clang,target=/opt/clang \
     --mount=type=bind,from=manylinux,source=/usr/include,target=/usr/include \
     --mount=type=bind,from=manylinux,source=/opt/rh/devtoolset-10,target=/opt/rh/devtoolset-10 \
-    curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
+    curl -fsSL "https://github.com/openssl/openssl/releases/download/${OPENSSL_TAG}/${OPENSSL_TAG}.tar.gz" \
     -o /tmp/openssl.tar.gz \
     && echo "${OPENSSL_SHA256}  /tmp/openssl.tar.gz" | sha256sum -c - \
     && tar xzf /tmp/openssl.tar.gz -C /tmp \
-    && cd /tmp/openssl-${OPENSSL_VERSION} \
+    && cd /tmp/${OPENSSL_TAG} \
     && ./config no-shared no-tests --prefix=/usr/local/openssl --openssldir=/etc/ssl \
     && make -j$(nproc) build_libs \
     && make install_dev \
