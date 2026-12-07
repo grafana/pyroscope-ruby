@@ -5,7 +5,7 @@ RUN manylinux-install-clang -v v22.1.8.1
 FROM debian:trixie-slim AS openssl
 ARG OPENSSL_VERSION=3.5.10
 # Update together with OPENSSL_VERSION; SHA-256 from the upstream release asset.
-ARG OPENSSL_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+ARG OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends perl make curl ca-certificates \
