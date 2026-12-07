@@ -53,13 +53,13 @@
       "datasourceTemplate": "github-releases"
     },
     {
-      "description": "Track the OpenSSL C library version pinned via ARG OPENSSL_VERSION in the Dockerfile, resolved against openssl/openssl GitHub releases.",
+      "description": "Track the OpenSSL C library release pinned via ARG OPENSSL_TAG in the Dockerfile together with the SHA-256 of its tarball in ARG OPENSSL_SHA256. github-release-attachments reads the new digest from the release's .sha256 asset. It looks releases up by the literal currentValue, so the Dockerfile keeps the full tag (openssl-X.Y.Z) and extractVersion cannot be used.",
       "customType": "regex",
       "managerFilePatterns": ["/Dockerfile/"],
-      "matchStrings": ["ARG OPENSSL_VERSION=(?<currentValue>[\\d.]+)"],
+      "matchStrings": ["ARG OPENSSL_TAG=(?<currentValue>openssl-\\d+\\.\\d+\\.\\d+)\\nARG OPENSSL_SHA256=(?<currentDigest>[a-f0-9]{64})\\n"],
       "depNameTemplate": "openssl/openssl",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^openssl-(?<version>.*)$"
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "regex:^openssl-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     },
     {
       "description": "Track macOS runner versions interpolated from the CI and release matrices.",
