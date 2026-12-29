@@ -43,3 +43,8 @@ check/tag-version:
 		exit 1; \
 	fi; \
 	echo "tag version ($$TAG_VERSION) matches Cargo.toml version ($$CARGO_VERSION)"
+
+# Tests the installed pyroscope gem.
+.PHONY: integration-test
+integration-test:
+	cd integration-test && go vet ./... && go test -count=1 -v -timeout=10m ./...

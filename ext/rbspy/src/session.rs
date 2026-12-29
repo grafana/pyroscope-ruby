@@ -2,7 +2,7 @@ use std::{
     io::Write,
     sync::mpsc::{sync_channel, Receiver, SyncSender},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use crate::encode::gen::push::{PushRequest, RawProfileSeries, RawSample};
@@ -11,7 +11,7 @@ use crate::{
     backend::{Report, ReportBatch, ReportData},
     encode::pprof,
     pyroscope::PyroscopeConfig,
-    utils::get_time_range,
+    utils::unix_nanos,
     Result,
 };
 use libflate::gzip::Encoder;
@@ -97,10 +97,10 @@ impl SessionManager {
 pub struct Session {
     pub config: PyroscopeConfig,
     pub batch: ReportBatch,
-    // unix time todo remove comment, use types
-    pub from: u64,
-    // unix time todo remove comment, use types
-    pub until: u64,
+    /// When collection of the batch started
+    pub from: SystemTime,
+    /// When collection of the batch ended
+    pub until: SystemTime,
 }
 
 impl Session {
@@ -109,26 +109,30 @@ impl Session {
     /// ```ignore
     /// let config = PyroscopeConfig::new("https://localhost:8080", "my-app", 100, "pyspy", "0.8.16");
     /// let report = vec![1, 2, 3];
-    /// let until = 154065120;
-    /// let session = Session::new(until, config, report)?;
+    /// let until = SystemTime::now();
+    /// let from = until - Duration::from_secs(10);
+    /// let session = Session::new(from, until, config, report)?;
     /// ```
-    pub fn new(until: u64, config: PyroscopeConfig, batch: ReportBatch) -> Result<Self> {
+    pub fn new(
+        from: SystemTime,
+        until: SystemTime,
+        config: PyroscopeConfig,
+        batch: ReportBatch,
+    ) -> Result<Self> {
         log::info!(target: LOG_TAG, "Creating Session");
-
-        // get_time_range should be used with "from". We balance this by reducing
-        // 10s from the returned range.
-        let time_range = get_time_range(until)?;
 
         Ok(Self {
             config,
             batch,
-            from: time_range.from - 10,
-            until: time_range.until - 10,
+            from,
+            until,
         })
     }
 
     fn push(self, client: &reqwest::blocking::Client) -> Result<()> {
-        log::info!(target: LOG_TAG, "Sending Session: {} - {}", self.from, self.until);
+        let start_time_nanos = unix_nanos(self.from);
+        let duration_nanos = unix_nanos(self.until).saturating_sub(start_time_nanos);
+        log::info!(target: LOG_TAG, "Sending Session: start {start_time_nanos}ns, duration {duration_nanos}ns");
 
         let ReportBatch { profile_type, data } = self.batch;
 
@@ -151,8 +155,8 @@ impl Session {
                 pprof::encode(
                     encode_input,
                     self.config.sample_rate,
-                    self.from * 1_000_000_000,
-                    (self.until - self.from) * 1_000_000_000,
+                    start_time_nanos,
+                    duration_nanos,
                 )
                 .encode_to_vec()
             }
