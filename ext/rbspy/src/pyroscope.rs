@@ -6,7 +6,6 @@ use std::{
         Arc, Condvar, Mutex,
     },
     thread::JoinHandle,
-    time::SystemTime,
 };
 
 use crate::{
@@ -14,6 +13,7 @@ use crate::{
     error::Result,
     session::{Session, SessionManager, SessionSignal},
     timer::{Timer, TimerSignal},
+    utils::Moment,
     PyroscopeError,
 };
 
@@ -344,7 +344,7 @@ impl PyroscopeAgentBuilder {
         // }
 
         // The backend collects samples from here on, even before `start()`.
-        let collection_start = SystemTime::now();
+        let collection_start = Moment::now();
 
         // Initialize the Backend
         let backend_ready = self.backend.initialize()?;
@@ -405,7 +405,7 @@ pub struct PyroscopeAgent<S: PyroscopeAgentState> {
     /// Instance of the SessionManager
     session_manager: SessionManager,
     /// When the backend started to collect the samples of the next report
-    collection_start: Arc<Mutex<SystemTime>>,
+    collection_start: Arc<Mutex<Moment>>,
     /// Channel sender for the timer thread
     tx: Option<Sender<TimerSignal>>,
     /// Handle to the thread that runs the Pyroscope Agent
@@ -539,7 +539,7 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
                         // Generate report from backend. The next report starts
                         // where this one ends.
                         let mut backend = backend.lock()?;
-                        let until = SystemTime::now();
+                        let end = Moment::now();
                         let report = backend
                             .as_mut()
                             .ok_or_else(|| {
@@ -549,12 +549,12 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
                             })?
                             .report()?;
                         drop(backend);
-                        let from = std::mem::replace(&mut *collection_start.lock()?, until);
+                        let start = std::mem::replace(&mut *collection_start.lock()?, end);
 
                         // Send new Session to SessionManager
                         stx.send(SessionSignal::Session(Box::new(Session::new(
-                            from,
-                            until,
+                            end.interval_start(&start),
+                            end.wall,
                             config.clone(),
                             report,
                         )?)))?
