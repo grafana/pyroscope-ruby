@@ -32,14 +32,6 @@
       "matchPackageNames": ["openssl/openssl"],
       "matchUpdateTypes": ["major", "minor"],
       "enabled": false
-    },
-    {
-      "description": "Keep macOS CI and release runners current despite the security-only preset.",
-      "matchDatasources": ["github-runners"],
-      "matchPackageNames": ["macos"],
-      "enabled": true,
-      "groupName": "macOS runners",
-      "automerge": false
     }
   ],
   "customManagers": [
@@ -60,14 +52,6 @@
       "depNameTemplate": "openssl/openssl",
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^openssl-(?<version>.*)$"
-    },
-    {
-      "description": "Track macOS runner versions interpolated from the CI and release matrices.",
-      "customType": "regex",
-      "managerFilePatterns": ["/^\\.github/workflows/(ci|release-please)\\.yml$/"],
-      "matchStrings": ["macos-version: \"(?<currentValue>\\d+)\""],
-      "depNameTemplate": "macos",
-      "datasourceTemplate": "github-runners"
     }
   ]
 }
