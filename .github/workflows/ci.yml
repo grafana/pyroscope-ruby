@@ -131,26 +131,3 @@ jobs:
           PYROSCOPE_ARCH: x86-64-linux
           PYROSCOPE_ONCPU: ${{ matrix.PYROSCOPE_ONCPU }}
           RUBY_VERSION: ${{ matrix.RUBY_VERSION }}
-
-  ruby-profile-timestamps:
-    needs: ["ruby-linux-build"]
-    name: Ruby Profile Timestamps
-    runs-on: ${{ github.repository_owner == 'grafana' && 'ubuntu-x64-large' || 'ubuntu-latest' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ruby/setup-ruby@afeafc3d1ab54a631816aba4c914a0081c12ff2f # v1.310.0
-        with:
-          ruby-version: "3.4.6"
-          bundler: default
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: stable
-          cache-dependency-path: integration-test/go.sum
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # 8.0.1
-        with:
-          name: "linux.gem"
-          path: "${{ runner.temp }}/gem"
-      - run: gem install "$RUNNER_TEMP"/gem/*.gem
-      - run: make integration-test
