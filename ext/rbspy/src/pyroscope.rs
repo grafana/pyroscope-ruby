@@ -13,7 +13,7 @@ use crate::{
     error::Result,
     session::{Session, SessionManager, SessionSignal},
     timer::{Timer, TimerSignal},
-    utils::get_time_range,
+    utils::Moment,
     PyroscopeError,
 };
 
@@ -343,6 +343,9 @@ impl PyroscopeAgentBuilder {
         // todo!("implement")
         // }
 
+        // The backend collects samples from here on, even before `start()`.
+        let collection_start = Moment::now();
+
         // Initialize the Backend
         let backend_ready = self.backend.initialize()?;
         log::trace!(target: LOG_TAG, "Backend initialized");
@@ -361,6 +364,7 @@ impl PyroscopeAgentBuilder {
             config,
             timer,
             session_manager,
+            collection_start: Arc::new(Mutex::new(collection_start)),
             tx: None,
             handle: None,
             running: Arc::new((
@@ -400,6 +404,8 @@ pub struct PyroscopeAgent<S: PyroscopeAgentState> {
     timer: Timer,
     /// Instance of the SessionManager
     session_manager: SessionManager,
+    /// When the backend started to collect the samples of the next report
+    collection_start: Arc<Mutex<Moment>>,
     /// Channel sender for the timer thread
     tx: Option<Sender<TimerSignal>>,
     /// Handle to the thread that runs the Pyroscope Agent
@@ -420,6 +426,7 @@ impl<S: PyroscopeAgentState> PyroscopeAgent<S> {
         PyroscopeAgent {
             timer: self.timer,
             session_manager: self.session_manager,
+            collection_start: self.collection_start,
             tx: self.tx,
             handle: self.handle,
             running: self.running,
@@ -516,6 +523,7 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
         self.tx = Some(tx);
 
         let config = self.config.clone();
+        let collection_start = Arc::clone(&self.collection_start);
 
         // Clone SessionManager Sender
         let stx = self.session_manager.tx.clone();
@@ -525,12 +533,14 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
 
             while let Ok(signal) = rx.recv() {
                 match signal {
-                    TimerSignal::NextSnapshot(until) => {
-                        log::trace!(target: LOG_TAG, "Sending session {until}");
+                    TimerSignal::NextSnapshot => {
+                        log::trace!(target: LOG_TAG, "Sending session");
 
-                        // Generate report from backend
+                        // Generate report from backend. The next report starts
+                        // where this one ends.
+                        let mut backend = backend.lock()?;
+                        let end = Moment::now();
                         let report = backend
-                            .lock()?
                             .as_mut()
                             .ok_or_else(|| {
                                 PyroscopeError::AdHoc(
@@ -538,10 +548,13 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
                                 )
                             })?
                             .report()?;
+                        drop(backend);
+                        let start = std::mem::replace(&mut *collection_start.lock()?, end);
 
                         // Send new Session to SessionManager
                         stx.send(SessionSignal::Session(Box::new(Session::new(
-                            until,
+                            end.interval_start(&start),
+                            end.wall,
                             config.clone(),
                             report,
                         )?)))?
@@ -586,7 +599,7 @@ impl PyroscopeAgent<PyroscopeAgentRunning> {
         // get tx and send termination signal
         if let Some(sender) = self.tx.take() {
             // Send last session
-            sender.send(TimerSignal::NextSnapshot(get_time_range(0)?.until))?;
+            sender.send(TimerSignal::NextSnapshot)?;
             // Terminate PyroscopeAgent internal thread
             sender.send(TimerSignal::Terminate)?;
         } else {
