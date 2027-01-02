@@ -23,6 +23,8 @@ pub struct Rbspy {
     sampler: Sampler,
     /// Error Receiver
     error_receiver: Option<Receiver<std::result::Result<(), anyhow::Error>>>,
+    /// Cached fatal sampler error once observed
+    sampler_error: Option<String>,
     /// Profiling buffer
     buffer: Arc<Mutex<StackBuffer>>,
     /// Rulset
@@ -43,9 +45,32 @@ impl Rbspy {
             sampler,
             backend_config,
             error_receiver: None,
+            sampler_error: None,
             buffer: Arc::new(Mutex::new(StackBuffer::default())),
             ruleset: ThreadTagsSet::default(),
         }
+    }
+
+    fn check_sampler_error(&mut self) -> Option<&str> {
+        if self.sampler_error.is_some() {
+            return self.sampler_error.as_deref();
+        }
+
+        if let Some(receiver) = self.error_receiver.as_ref() {
+            let mut sampler_error = None;
+            while let Ok(result) = receiver.try_recv() {
+                if let Err(error) = result {
+                    sampler_error = Some(format!("{error:#}"));
+                }
+            }
+            if let Some(error) = sampler_error {
+                self.sampler.stop();
+                self.sampler_error = Some(error);
+                return self.sampler_error.as_deref();
+            }
+        }
+
+        None
     }
 }
 
@@ -127,23 +152,10 @@ impl Backend for Rbspy {
     }
 
     fn report(&mut self) -> Result<ReportBatch> {
-        if let Some(receiver) = self.error_receiver.as_ref() {
-            let mut sampler_error = None;
-            while let Ok(result) = receiver.try_recv() {
-                if let Err(error) = result {
-                    sampler_error = Some(error);
-                }
-            }
-            if let Some(error) = sampler_error {
-                self.sampler.stop();
-                log::error!(
-                    target: LOG_TAG,
-                    "Sampler cannot attach to this Ruby build: {error}"
-                );
-                return Err(PyroscopeError::new(&format!(
-                    "Rbspy: sampler cannot attach to this Ruby build: {error}"
-                )));
-            }
+        if let Some(error) = self.check_sampler_error() {
+            return Err(PyroscopeError::new(&format!(
+                "Rbspy: sampler cannot attach to this Ruby build: {error}"
+            )));
         }
 
         let v8: StackBuffer = self.buffer.lock()?.deref().to_owned();
@@ -215,4 +227,40 @@ pub fn self_thread_id() -> crate::ThreadId {
     // for rbspy we use pthread_t as thread id
     // https://github.com/ruby/ruby/blob/54a74c42033e42869e69e7dc9e67efa1faf225be/include/ruby/thread_native.h#L41
     crate::ThreadId::pthread_self()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::anyhow;
+    use remoteprocess::Pid;
+
+    #[test]
+    fn report_surfaces_and_remembers_sampler_error() {
+        let sampler = Sampler::new(0 as Pid, 100, false, None, false, None, true);
+        let mut backend = Rbspy::new(sampler, 100, BackendConfig::default());
+        let (tx, rx) = channel();
+        backend.error_receiver = Some(rx);
+
+        tx.send(Err(anyhow!("Couldn't find Ruby VM address").context("get ruby VM state")))
+            .unwrap();
+        drop(tx);
+
+        let first_err = backend
+            .report()
+            .err()
+            .expect("first report should return sampler error");
+        let msg = first_err.to_string();
+        assert!(msg.contains("get ruby VM state"), "unexpected error: {msg}");
+        assert!(
+            msg.contains("Couldn't find Ruby VM address"),
+            "unexpected error: {msg}"
+        );
+
+        let second_err = backend
+            .report()
+            .err()
+            .expect("subsequent report should stay in error state instead of returning empty batch");
+        assert_eq!(second_err.to_string(), msg);
+    }
 }
