@@ -127,6 +127,25 @@ impl Backend for Rbspy {
     }
 
     fn report(&mut self) -> Result<ReportBatch> {
+        if let Some(receiver) = self.error_receiver.as_ref() {
+            let mut sampler_error = None;
+            while let Ok(result) = receiver.try_recv() {
+                if let Err(error) = result {
+                    sampler_error = Some(error);
+                }
+            }
+            if let Some(error) = sampler_error {
+                self.sampler.stop();
+                log::error!(
+                    target: LOG_TAG,
+                    "Sampler cannot attach to this Ruby build: {error}"
+                );
+                return Err(PyroscopeError::new(&format!(
+                    "Rbspy: sampler cannot attach to this Ruby build: {error}"
+                )));
+            }
+        }
+
         let v8: StackBuffer = self.buffer.lock()?.deref().to_owned();
         let reports: Vec<Report> = v8.into();
 
