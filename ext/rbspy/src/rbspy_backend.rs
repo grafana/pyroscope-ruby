@@ -242,8 +242,10 @@ mod tests {
         let (tx, rx) = channel();
         backend.error_receiver = Some(rx);
 
-        tx.send(Err(anyhow!("Couldn't find Ruby VM address").context("get ruby VM state")))
-            .unwrap();
+        tx.send(Err(
+            anyhow!("Couldn't find Ruby VM address").context("get ruby VM state")
+        ))
+        .unwrap();
         drop(tx);
 
         let first_err = backend
@@ -257,10 +259,9 @@ mod tests {
             "unexpected error: {msg}"
         );
 
-        let second_err = backend
-            .report()
-            .err()
-            .expect("subsequent report should stay in error state instead of returning empty batch");
+        let second_err = backend.report().err().expect(
+            "subsequent report should stay in error state instead of returning empty batch",
+        );
         assert_eq!(second_err.to_string(), msg);
     }
 }
