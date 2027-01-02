@@ -70,7 +70,72 @@ pub fn send(signal: Signal) -> Result<()> {
 }
 
 fn stop(agent: PyroscopeAgent<PyroscopeAgentRunning>) -> Result<()> {
-    agent.stop()?;
+    let result = agent.stop();
     *SENDER.lock()? = None;
+    result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{Backend, BackendImpl, ReportBatch, ThreadTag};
+    use std::time::{Duration, Instant};
+
+    struct AlwaysFailBackend;
+
+    impl Backend for AlwaysFailBackend {
+        fn initialize(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn shutdown(self: Box<Self>) -> Result<()> {
+            Ok(())
+        }
+
+        fn report(&mut self) -> Result<ReportBatch> {
+            Err(PyroscopeError::new("sampler cannot attach"))
+        }
+
+        fn add_tag(&self, _tag: ThreadTag) -> Result<()> {
+            Ok(())
+        }
+
+        fn remove_tag(&self, _tag: ThreadTag) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn builder() -> PyroscopeAgentBuilder {
+        PyroscopeAgentBuilder::new(
+            "http://127.0.0.1:4040",
+            "test-app",
+            100,
+            "rbspy",
+            "0.0.0",
+            BackendImpl::new(Box::new(AlwaysFailBackend)),
+        )
+    }
+
+    fn wait_for_sender_cleared() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if SENDER.lock().unwrap().is_none() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("FFI sender was not cleared after Signal::Kill");
+    }
+
+    #[test]
+    fn ffikit_can_stop_and_restart_after_report_error() {
+        run(builder()).expect("initial run should succeed");
+        send(Signal::Kill).expect("kill should send cleanly");
+        wait_for_sender_cleared();
+
+        run(builder()).expect("restart after failed sampler shutdown should succeed");
+        send(Signal::Kill).expect("second kill should send cleanly");
+        wait_for_sender_cleared();
+    }
 }

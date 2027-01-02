@@ -483,6 +483,18 @@ impl<S: PyroscopeAgentState> PyroscopeAgent<S> {
     }
 }
 
+struct RunningGuard(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        if let Ok(mut running) = lock.lock() {
+            *running = false;
+            cvar.notify_all();
+        }
+    }
+}
+
 impl PyroscopeAgent<PyroscopeAgentReady> {
     /// Start profiling and sending data. The agent will keep running until stopped. The agent will send data to the server every 10s seconds.
     ///
@@ -522,14 +534,20 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
 
         self.handle = Some(std::thread::spawn(move || {
             log::trace!(target: LOG_TAG, "Main Thread started");
+            let _running_guard = RunningGuard(Arc::clone(&pair));
+            let mut backend_failed = false;
 
             while let Ok(signal) = rx.recv() {
                 match signal {
                     TimerSignal::NextSnapshot(until) => {
+                        if backend_failed {
+                            continue;
+                        }
+
                         log::trace!(target: LOG_TAG, "Sending session {until}");
 
                         // Generate report from backend
-                        let report = backend
+                        let report = match backend
                             .lock()?
                             .as_mut()
                             .ok_or_else(|| {
@@ -537,7 +555,18 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
                                     "PyroscopeAgent - Failed to unwrap backend".to_string(),
                                 )
                             })?
-                            .report()?;
+                            .report()
+                        {
+                            Ok(report) => report,
+                            Err(err) => {
+                                log::error!(
+                                    target: LOG_TAG,
+                                    "Backend report failed; stopping profile uploads: {err}"
+                                );
+                                backend_failed = true;
+                                continue;
+                            }
+                        };
 
                         // Send new Session to SessionManager
                         stx.send(SessionSignal::Session(Box::new(Session::new(
@@ -549,13 +578,7 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
                     TimerSignal::Terminate => {
                         log::trace!(target: LOG_TAG, "Session Killed");
 
-                        // Notify the Stop function
-                        let (lock, cvar) = &*pair;
-                        let mut running = lock.lock()?;
-                        *running = false;
-                        cvar.notify_one();
-
-                        // Kill the internal thread
+                        // Kill the internal thread (_running_guard notifies stop)
                         return Ok(());
                     }
                 }
@@ -723,4 +746,73 @@ pub fn parse_vec_string_json(s: String) -> Result<Vec<String>> {
         }
     }
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{Backend, ReportBatch};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FailingBackend {
+        report_calls: Arc<AtomicUsize>,
+    }
+
+    impl Backend for FailingBackend {
+        fn initialize(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn shutdown(self: Box<Self>) -> Result<()> {
+            Ok(())
+        }
+
+        fn report(&mut self) -> Result<ReportBatch> {
+            self.report_calls.fetch_add(1, Ordering::SeqCst);
+            Err(PyroscopeError::new("sampler failed"))
+        }
+
+        fn add_tag(&self, _tag: ThreadTag) -> Result<()> {
+            Ok(())
+        }
+
+        fn remove_tag(&self, _tag: ThreadTag) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn backend_report_error_keeps_agent_stoppable_and_halts_uploads() {
+        let report_calls = Arc::new(AtomicUsize::new(0));
+        let backend = BackendImpl::new(Box::new(FailingBackend {
+            report_calls: Arc::clone(&report_calls),
+        }));
+
+        let agent = PyroscopeAgentBuilder::new(
+            "http://127.0.0.1:4040",
+            "test-app",
+            100,
+            "rbspy",
+            "0.0.0",
+            backend,
+        )
+        .build()
+        .expect("build should succeed")
+        .start()
+        .expect("start should succeed");
+
+        let tx = agent.tx.as_ref().expect("sender should be set").clone();
+        tx.send(TimerSignal::NextSnapshot(10)).unwrap();
+        tx.send(TimerSignal::NextSnapshot(20)).unwrap();
+
+        let stopped = agent
+            .stop()
+            .expect("stop should succeed after backend report error");
+        assert_eq!(
+            report_calls.load(Ordering::SeqCst),
+            1,
+            "backend.report() should not be polled repeatedly after failing"
+        );
+        stopped.shutdown();
+    }
 }
